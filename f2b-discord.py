@@ -8,6 +8,8 @@ Utilisation :
     f2b-discord stop <jail>
     f2b-discord report      # rapport des dernières 24h
     f2b-discord ssh-watch   # connexions SSH réussies + résumé des tentatives
+    f2b-discord boot        # message "serveur démarré" (lancé au démarrage)
+    f2b-discord shutdown    # message "serveur en cours d'arrêt" (lancé à l'arrêt)
     f2b-discord test        # envoie un message de test
 
 Aucune dépendance : uniquement la bibliothèque standard de Python 3
@@ -17,6 +19,7 @@ Aucune dépendance : uniquement la bibliothèque standard de Python 3
 import ipaddress
 import json
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -39,6 +42,7 @@ DEFAULTS = {
     "NOTIFY_START_STOP": "0",
     "NOTIFY_LOGIN": "1",
     "NOTIFY_ATTEMPTS": "1",
+    "NOTIFY_BOOT": "1",
     "IGNORE_IPS": "",
     "LOG_FILE": "/var/log/fail2ban.log",
     "STATE_DIR": "/var/lib/f2b-discord",
@@ -54,6 +58,9 @@ COLORS = {
     "test": 0xF1C40F,
     "login": 0x1ABC9C,
     "attempts": 0xE67E22,
+    "boot": 0x2ECC71,
+    "crash": 0xE74C3C,
+    "shutdown": 0x7F8C8D,
 }
 
 # Messages de sshd dans le journal systemd.
@@ -559,6 +566,129 @@ def cmd_ssh_watch(cfg):
 
 
 # --------------------------------------------------------------------------- #
+# Démarrage et arrêt du serveur
+# --------------------------------------------------------------------------- #
+def run_quiet(cmd, timeout=10):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def uptime_seconds():
+    try:
+        with open("/proc/uptime", encoding="ascii") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def previous_boot_end():
+    """Heure du dernier message du démarrage précédent (si le journal est conservé)."""
+    line = run_quiet(["journalctl", "-b", "-1", "-n", "1", "-o", "json", "--no-pager"])
+    try:
+        return int(json.loads(line.splitlines()[-1])["__REALTIME_TIMESTAMP"]) // 1_000_000
+    except (ValueError, KeyError, IndexError):
+        return None
+
+
+def send_with_retry(cfg, embed, mention=False, tries=6, delay=10):
+    """Au démarrage, le réseau peut mettre quelques secondes à être prêt."""
+    for attempt in range(tries):
+        if send(cfg, embed, mention=mention):
+            return True
+        if attempt < tries - 1:
+            time.sleep(delay)
+    return False
+
+
+def cmd_boot(cfg):
+    state = cfg["STATE_DIR"]
+    seen_file = os.path.join(state, "seen")
+    clean_file = os.path.join(state, "clean-shutdown")
+    seen, clean = os.path.exists(seen_file), os.path.exists(clean_file)
+    if not enabled(cfg["DRY_RUN"]):
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        open(seen_file, "w").close()
+        if clean:
+            os.remove(clean_file)
+
+    if not enabled(cfg["NOTIFY_BOOT"]):
+        return True
+
+    up = uptime_seconds()
+    boot_ts = int(time.time() - up) if up is not None else int(time.time())
+    crashed = seen and not clean
+
+    fields = [{"name": "Démarré", "value": f"<t:{boot_ts}:f> (<t:{boot_ts}:R>)", "inline": False}]
+    if seen:
+        fields.append(
+            {
+                "name": "Arrêt précédent",
+                "value": "⚠️ **inattendu** (crash, coupure ou arrêt forcé)" if crashed else "normal",
+                "inline": True,
+            }
+        )
+    prev_end = previous_boot_end()
+    if prev_end and prev_end < boot_ts:
+        fields.append(
+            {"name": "Hors ligne pendant", "value": fmt_duration(boot_ts - prev_end), "inline": True}
+        )
+
+    f2b = run_quiet(["systemctl", "is-active", "fail2ban"]) or "inconnu"
+    f2b_text = "✅ actif" if f2b == "active" else f"❌ {f2b}"
+    if f2b == "active":
+        jails = run_quiet(["fail2ban-client", "status"])
+        match = re.search(r"Jail list:\s*(.*)", jails)
+        if match and match.group(1).strip():
+            f2b_text += f" · jails : {match.group(1).strip()}"
+    fields.append({"name": "fail2ban", "value": f2b_text[:1024], "inline": False})
+    fields.append({"name": "Noyau", "value": platform.release(), "inline": True})
+
+    embed = {
+        "title": "🔴 Serveur redémarré après un arrêt inattendu" if crashed else "🟢 Serveur en ligne",
+        "color": COLORS["crash" if crashed else "boot"],
+        "fields": fields,
+        "footer": footer(cfg),
+        "timestamp": now_iso(),
+    }
+    return send_with_retry(cfg, embed, mention=crashed)
+
+
+def cmd_shutdown(cfg):
+    # Ne rien envoyer si quelqu'un arrête juste le service à la main.
+    if run_quiet(["systemctl", "is-system-running"]) != "stopping":
+        return True
+    if not enabled(cfg["DRY_RUN"]):
+        os.makedirs(cfg["STATE_DIR"], mode=0o700, exist_ok=True)
+        open(os.path.join(cfg["STATE_DIR"], "clean-shutdown"), "w").close()
+
+    if not enabled(cfg["NOTIFY_BOOT"]):
+        return True
+
+    jobs = run_quiet(["systemctl", "list-jobs", "--no-legend"])
+    if "reboot.target" in jobs or "kexec.target" in jobs:
+        title = "🔄 Serveur en cours de redémarrage"
+    elif "poweroff.target" in jobs or "halt.target" in jobs:
+        title = "⏻ Serveur en cours d'extinction"
+    else:
+        title = "⏹️ Serveur en cours d'arrêt"
+    fields = []
+    up = uptime_seconds()
+    if up is not None:
+        fields.append({"name": "Était en ligne depuis", "value": fmt_duration(up), "inline": True})
+    embed = {
+        "title": title,
+        "color": COLORS["shutdown"],
+        "fields": fields,
+        "footer": footer(cfg),
+        "timestamp": now_iso(),
+    }
+    return send(cfg, embed)
+
+
+# --------------------------------------------------------------------------- #
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -576,6 +706,10 @@ def main(argv):
         ok = cmd_report(cfg)
     elif action == "ssh-watch":
         ok = cmd_ssh_watch(cfg)
+    elif action == "boot":
+        ok = cmd_boot(cfg)
+    elif action == "shutdown":
+        ok = cmd_shutdown(cfg)
     elif action == "test":
         ok = cmd_test(cfg)
     else:

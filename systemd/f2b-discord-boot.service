@@ -1,0 +1,17 @@
+[Unit]
+Description=Messages Discord au démarrage et à l'arrêt du serveur
+# Démarre après le réseau et fail2ban, donc s'arrête AVANT eux :
+# le message d'arrêt peut encore partir.
+Wants=network-online.target
+After=network-online.target nss-lookup.target fail2ban.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/f2b-discord boot
+ExecStop=/usr/local/bin/f2b-discord shutdown
+TimeoutStartSec=120
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

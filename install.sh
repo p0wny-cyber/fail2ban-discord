@@ -74,8 +74,12 @@ say "Activation de la surveillance SSH (toutes les 5 minutes)"
 install -m 644 systemd/f2b-discord-ssh.service /etc/systemd/system/
 install -m 644 systemd/f2b-discord-ssh.timer /etc/systemd/system/
 
+say "Activation des messages de démarrage et d'arrêt du serveur"
+install -m 644 systemd/f2b-discord-boot.service /etc/systemd/system/
+
 systemctl daemon-reload
 systemctl enable --now f2b-discord-report.timer f2b-discord-ssh.timer >/dev/null
+systemctl enable --now f2b-discord-boot.service >/dev/null
 
 echo
 say "Terminé !"

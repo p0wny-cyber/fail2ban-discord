@@ -20,6 +20,10 @@ NOTIFY_BAN=1
 NOTIFY_UNBAN=0
 NOTIFY_START_STOP=0
 
+# Message au démarrage et à l'arrêt du serveur
+# (+ alerte avec mention si le serveur redémarre après un crash ou une coupure)
+NOTIFY_BOOT=1
+
 # Surveillance SSH (vérifiée toutes les 5 minutes)
 # Alerte à chaque connexion SSH réussie (avec la mention ci-dessus)
 NOTIFY_LOGIN=1

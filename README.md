@@ -5,6 +5,7 @@ Reçois les bans **fail2ban** de ton serveur directement dans un salon **Discord
 - 🔨 Un message à chaque IP bannie (jail, IP, nombre de tentatives, durée, liens AbuseIPDB / ipinfo)
 - ✅ Une alerte à chaque **connexion SSH réussie** (utilisateur, IP, clé utilisée)
 - 🔐 Un résumé des **tentatives de connexion SSH** échouées toutes les 5 minutes (IP, nombre d'essais, utilisateurs essayés)
+- 🟢 Un message à chaque **démarrage** et **arrêt** du serveur, avec une alerte 🔴 s'il redémarre après un crash ou une coupure
 - 📊 Un rapport tous les jours à 9h : bans et tentatives des dernières 24h, top des IP, état de chaque jail
 - 🔓 Débans et démarrage/arrêt des jails en option
 - 🪶 Aucune dépendance : un seul script Python 3 (déjà présent, fail2ban en a besoin)
@@ -68,6 +69,7 @@ Tout se règle dans `/etc/f2b-discord.conf` (lisible uniquement par root) :
 | `NOTIFY_BAN` | `1` | Message à chaque ban |
 | `NOTIFY_UNBAN` | `0` | Message à chaque déban |
 | `NOTIFY_START_STOP` | `0` | Message quand une jail démarre ou s'arrête |
+| `NOTIFY_BOOT` | `1` | Message au démarrage et à l'arrêt du serveur |
 | `NOTIFY_LOGIN` | `1` | Alerte à chaque connexion SSH réussie |
 | `NOTIFY_ATTEMPTS` | `1` | Résumé des tentatives SSH échouées |
 | `IGNORE_IPS` | vide | IP ou réseaux à ne pas compter comme tentatives (ex. `192.0.2.10 2001:db8::/64`) |
@@ -97,6 +99,7 @@ Pour voir le JSON envoyé sans rien poster : `DRY_RUN=1 f2b-discord test`
 | `fail2ban/action.d/discord.conf` | `/etc/fail2ban/action.d/` | Action fail2ban qui appelle le script |
 | `fail2ban/jail.d/discord.local` | `/etc/fail2ban/jail.d/` | Ajoute l'action `discord` à toutes les jails |
 | `systemd/f2b-discord-report.*` | `/etc/systemd/system/` | Rapport quotidien |
+| `systemd/f2b-discord-boot.service` | `/etc/systemd/system/` | Messages au démarrage et à l'arrêt |
 | `systemd/f2b-discord-ssh.*` | `/etc/systemd/system/` | Surveillance SSH toutes les 5 minutes (lit le journal de `sshd`) |
 | `f2b-discord.conf.example` | `/etc/f2b-discord.conf` | Configuration |
 
@@ -115,5 +118,7 @@ sudo ./uninstall.sh --purge   # supprime aussi la configuration
 - **Les bans ne déclenchent rien** : `sudo fail2ban-client get sshd actions` doit lister `discord`.
 - **Logs de fail2ban** : `sudo tail -f /var/log/fail2ban.log`
 - **Rien sur les connexions SSH** : `sudo systemctl status f2b-discord-ssh.timer` doit être actif, et `sudo journalctl -u f2b-discord-ssh` montre les erreurs.
+
+**Arrêt inattendu** : à chaque arrêt propre (`reboot`, `poweroff`), le script laisse une marque. Si le serveur redémarre sans cette marque, c'est qu'il s'est arrêté brutalement : le message de démarrage le signale (avec la mention configurée).
 
 Une « tentative » correspond à une connexion qui n'a pas réussi à s'authentifier. Avec les mots de passe désactivés, les bots apparaissent surtout comme des connexions fermées avant la fin de l'authentification : elles sont bien comptées.
