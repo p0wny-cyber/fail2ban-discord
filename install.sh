@@ -16,10 +16,9 @@ command -v fail2ban-client >/dev/null || fail "fail2ban n'est pas installé : ap
 command -v python3 >/dev/null || fail "python3 est introuvable : apt install python3"
 
 valid_url() {
-    case "$1" in
-        https://*/api/webhooks/*) return 0 ;;
-        *) return 1 ;;
-    esac
+    # Uniquement un vrai webhook Discord (évite d'envoyer les infos du serveur ailleurs)
+    local re='^https://((ptb|canary)\.)?(discord|discordapp)\.com/api(/v[0-9]+)?/webhooks/[0-9]+/[A-Za-z0-9_-]+(\?[A-Za-z0-9_=&-]*)?$'
+    [[ "$1" =~ $re ]]
 }
 
 say "Installation du script dans /usr/local/bin/f2b-discord"

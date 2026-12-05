@@ -67,17 +67,25 @@ COLORS = {
 SSH_ACCEPTED = re.compile(
     r"^Accepted (\S+) for (\S+) from (\S+) port (\d+)(?: ssh2)?(?:: (.*))?"
 )
+# Le nom d'utilisateur est choisi par l'attaquant et peut contenir des espaces,
+# par ex. "x from 6.6.6.6 port 1". Le (.*) gourmand fait donc lire l'IP dans le
+# DERNIER "from ... port ...", celui que sshd ajoute lui-même après le nom.
 SSH_FAILED = [
-    re.compile(r"^Invalid user (\S*) from (\S+) port (\d+)"),
-    re.compile(r"^Failed \S+ for (?:invalid user )?(\S*) from (\S+) port (\d+)"),
+    re.compile(r"^Invalid user (.*) from (\S+) port (\d+)"),
+    re.compile(r"^Failed \S+ for (?:invalid user )?(.*) from (\S+) port (\d+)"),
     # Avec les mots de passe désactivés, les bots apparaissent surtout comme ça :
     re.compile(
-        r"^(?:Connection closed by|Disconnected from) (?:authenticating|invalid) user (\S*) (\S+) port (\d+)"
+        r"^(?:Connection closed by|Disconnected from) (?:authenticating|invalid) user (.*) (\S+) port (\d+)"
     ),
     re.compile(
-        r"maximum authentication attempts exceeded for (?:invalid user )?(\S*) from (\S+) port (\d+)"
+        r"maximum authentication attempts exceeded for (?:invalid user )?(.*) from (\S+) port (\d+)"
     ),
 ]
+
+# URL de webhook Discord acceptée (évite d'envoyer les infos du serveur ailleurs).
+WEBHOOK_RE = re.compile(
+    r"^https://(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com/api(?:/v\d+)?/webhooks/\d+/[A-Za-z0-9_-]+(?:\?[A-Za-z0-9_=&-]*)?$"
+)
 
 # Ligne de log fail2ban, ex. :
 # 2026-12-05 10:00:00,123 fail2ban.actions [1234]: NOTICE  [sshd] Ban 1.2.3.4
@@ -138,7 +146,7 @@ def send(cfg, embed, mention=False):
         return True
 
     url = cfg["WEBHOOK_URL"]
-    if not url.startswith("https://") or "/api/webhooks/" not in url:
+    if not WEBHOOK_RE.match(url):
         die(f"WEBHOOK_URL manquante ou invalide dans {CONFIG_PATH}.")
 
     data = json.dumps(payload).encode("utf-8")
@@ -203,7 +211,7 @@ def ip_field(ip):
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
-        return f"`{ip[:60]}`", None
+        return f"`{clean(ip, 60)}`", None
     links = (
         f"[AbuseIPDB](https://www.abuseipdb.com/check/{addr}) · "
         f"[ipinfo](https://ipinfo.io/{addr})"
@@ -433,6 +441,14 @@ def is_ignored(ip, nets):
     return any(addr in net for net in nets if net.version == addr.version)
 
 
+def valid_ip(ip):
+    """Renvoie l'IP normalisée, ou None si ce n'est pas une vraie adresse IP."""
+    try:
+        return str(ipaddress.ip_address(ip))
+    except ValueError:
+        return None
+
+
 def parse_ssh(entries, ignored=()):
     """Sépare les connexions réussies et les tentatives échouées.
 
@@ -453,6 +469,9 @@ def parse_ssh(entries, ignored=()):
             match = regex.search(msg)
             if match:
                 user, ip, port = match.groups()
+                ip = valid_ip(ip)
+                if ip is None:  # ligne trafiquée : on ne fait pas confiance
+                    break
                 if not is_ignored(ip, ignored):
                     conns = attempts.setdefault(ip, {})
                     if user or port not in conns:
