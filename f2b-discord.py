@@ -461,7 +461,8 @@ def clean(text, limit=32):
 
 
 def hhmm(ts_us):
-    return datetime.fromtimestamp(ts_us / 1_000_000).strftime("%H:%M")
+    # Horodatage Discord : chacun le voit dans son propre fuseau horaire.
+    return f"<t:{int(ts_us // 1_000_000)}:t>"
 
 
 def login_embed(cfg, login):
