@@ -4,9 +4,11 @@ set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "Lance ce script en root : sudo ./uninstall.sh" >&2; exit 1; }
 
-systemctl disable --now f2b-discord-report.timer 2>/dev/null || true
-rm -f /etc/systemd/system/f2b-discord-report.service /etc/systemd/system/f2b-discord-report.timer
+systemctl disable --now f2b-discord-report.timer f2b-discord-ssh.timer 2>/dev/null || true
+rm -f /etc/systemd/system/f2b-discord-report.service /etc/systemd/system/f2b-discord-report.timer \
+      /etc/systemd/system/f2b-discord-ssh.service /etc/systemd/system/f2b-discord-ssh.timer
 systemctl daemon-reload
+rm -rf /var/lib/f2b-discord
 
 rm -f /etc/fail2ban/jail.d/discord.local
 systemctl restart fail2ban

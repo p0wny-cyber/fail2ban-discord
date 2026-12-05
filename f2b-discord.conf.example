@@ -20,5 +20,14 @@ NOTIFY_BAN=1
 NOTIFY_UNBAN=0
 NOTIFY_START_STOP=0
 
+# Surveillance SSH (vérifiée toutes les 5 minutes)
+# Alerte à chaque connexion SSH réussie (avec la mention ci-dessus)
+NOTIFY_LOGIN=1
+# Résumé des tentatives de connexion échouées (IP, utilisateurs essayés)
+NOTIFY_ATTEMPTS=1
+# IP ou réseaux à ne pas compter comme tentatives, séparés par des espaces
+# Exemple : IGNORE_IPS=2001:db8:1234:5678::/64 192.0.2.10
+IGNORE_IPS=
+
 # Fichier de log fail2ban (utilisé pour le rapport quotidien)
 LOG_FILE=/var/log/fail2ban.log

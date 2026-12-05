@@ -69,12 +69,18 @@ systemctl restart fail2ban
 say "Activation du rapport quotidien (9h, heure du serveur)"
 install -m 644 systemd/f2b-discord-report.service /etc/systemd/system/
 install -m 644 systemd/f2b-discord-report.timer /etc/systemd/system/
+
+say "Activation de la surveillance SSH (toutes les 5 minutes)"
+install -m 644 systemd/f2b-discord-ssh.service /etc/systemd/system/
+install -m 644 systemd/f2b-discord-ssh.timer /etc/systemd/system/
+
 systemctl daemon-reload
-systemctl enable --now f2b-discord-report.timer >/dev/null
+systemctl enable --now f2b-discord-report.timer f2b-discord-ssh.timer >/dev/null
 
 echo
 say "Terminé !"
-echo "    Simuler un ban :   fail2ban-client set sshd banip 192.0.2.1"
-echo "    Puis débannir :    fail2ban-client set sshd unbanip 192.0.2.1"
+echo "    Simuler un ban :     fail2ban-client set sshd banip 192.0.2.1"
+echo "    Puis débannir :      fail2ban-client set sshd unbanip 192.0.2.1"
 echo "    Rapport maintenant : f2b-discord report"
-echo "    Réglages :         nano $CONF"
+echo "    Vérif SSH maintenant : f2b-discord ssh-watch"
+echo "    Réglages :           nano $CONF"

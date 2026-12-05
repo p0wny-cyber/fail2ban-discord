@@ -7,6 +7,7 @@ Utilisation :
     f2b-discord start <jail>
     f2b-discord stop <jail>
     f2b-discord report      # rapport des dernières 24h
+    f2b-discord ssh-watch   # connexions SSH réussies + résumé des tentatives
     f2b-discord test        # envoie un message de test
 
 Aucune dépendance : uniquement la bibliothèque standard de Python 3
@@ -36,7 +37,11 @@ DEFAULTS = {
     "NOTIFY_BAN": "1",
     "NOTIFY_UNBAN": "0",
     "NOTIFY_START_STOP": "0",
+    "NOTIFY_LOGIN": "1",
+    "NOTIFY_ATTEMPTS": "1",
+    "IGNORE_IPS": "",
     "LOG_FILE": "/var/log/fail2ban.log",
+    "STATE_DIR": "/var/lib/f2b-discord",
     "DRY_RUN": "0",
 }
 
@@ -47,7 +52,25 @@ COLORS = {
     "stop": 0x95A5A6,
     "report": 0x9B59B6,
     "test": 0xF1C40F,
+    "login": 0x1ABC9C,
+    "attempts": 0xE67E22,
 }
+
+# Messages de sshd dans le journal systemd.
+SSH_ACCEPTED = re.compile(
+    r"^Accepted (\S+) for (\S+) from (\S+) port (\d+)(?: ssh2)?(?:: (.*))?"
+)
+SSH_FAILED = [
+    re.compile(r"^Invalid user (\S*) from (\S+) port (\d+)"),
+    re.compile(r"^Failed \S+ for (?:invalid user )?(\S*) from (\S+) port (\d+)"),
+    # Avec les mots de passe désactivés, les bots apparaissent surtout comme ça :
+    re.compile(
+        r"^(?:Connection closed by|Disconnected from) (?:authenticating|invalid) user (\S*) (\S+) port (\d+)"
+    ),
+    re.compile(
+        r"maximum authentication attempts exceeded for (?:invalid user )?(\S*) from (\S+) port (\d+)"
+    ),
+]
 
 # Ligne de log fail2ban, ex. :
 # 2026-12-05 10:00:00,123 fail2ban.actions [1234]: NOTICE  [sshd] Ban 1.2.3.4
@@ -95,7 +118,8 @@ def die(message, code=1):
 # Envoi Discord
 # --------------------------------------------------------------------------- #
 def send(cfg, embed, mention=False):
-    payload = {"username": cfg["BOT_NAME"], "embeds": [embed]}
+    embeds = embed if isinstance(embed, list) else [embed]
+    payload = {"username": cfg["BOT_NAME"], "embeds": embeds[:10]}
     if mention and cfg["MENTION"]:
         payload["content"] = cfg["MENTION"]
         payload["allowed_mentions"] = {"parse": ["users", "roles", "everyone"]}
@@ -300,6 +324,16 @@ def cmd_report(cfg):
     total = sum(ips.values())
 
     lines = [f"**{total}** ban(s) sur les dernières 24h."]
+    try:
+        entries, _ = read_ssh_journal(since="-24h")
+        logins, attempts = parse_ssh(entries, ignore_list(cfg))
+        tries = sum(len(c) for c in attempts.values())
+        lines.append(
+            f"**{tries}** tentative(s) SSH échouée(s) depuis **{len(attempts)}** IP, "
+            f"**{len(logins)}** connexion(s) réussie(s)."
+        )
+    except (RuntimeError, FileNotFoundError, subprocess.SubprocessError):
+        pass
     if ips:
         lines.append("")
         lines.append("**Top IP :**")
@@ -340,6 +374,190 @@ def cmd_report(cfg):
 
 
 # --------------------------------------------------------------------------- #
+# Surveillance SSH : connexions réussies et tentatives échouées
+# --------------------------------------------------------------------------- #
+JOURNAL_CMD = ["journalctl", "--no-pager", "-o", "json", "_COMM=sshd", "_COMM=sshd-session"]
+
+
+def read_ssh_journal(cursor=None, since="-15min"):
+    """Lit les messages sshd du journal. Renvoie ([(timestamp, message)], dernier_curseur)."""
+    def run(extra):
+        return subprocess.run(
+            JOURNAL_CMD + extra, capture_output=True, text=True, timeout=60
+        )
+
+    out = run(["--after-cursor", cursor]) if cursor else run(["--since", since])
+    if out.returncode != 0 and cursor:  # curseur périmé (journal tourné) : on repart
+        out = run(["--since", since])
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or "journalctl a échoué")
+
+    entries, last = [], cursor
+    for line in out.stdout.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        last = entry.get("__CURSOR", last)
+        msg = entry.get("MESSAGE")
+        if isinstance(msg, list):  # message non UTF-8 : journalctl donne des octets
+            msg = bytes(b & 0xFF for b in msg).decode("utf-8", "replace")
+        if isinstance(msg, str):
+            entries.append((int(entry.get("__REALTIME_TIMESTAMP", 0)), msg))
+    return entries, last
+
+
+def ignore_list(cfg):
+    nets = []
+    for item in re.split(r"[\s,]+", cfg["IGNORE_IPS"].strip()):
+        if item:
+            try:
+                nets.append(ipaddress.ip_network(item, strict=False))
+            except ValueError:
+                pass
+    return nets
+
+
+def is_ignored(ip, nets):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in nets if net.version == addr.version)
+
+
+def parse_ssh(entries, ignored=()):
+    """Sépare les connexions réussies et les tentatives échouées.
+
+    Une tentative = une connexion (IP + port source) qui n'a pas réussi à s'authentifier,
+    même si sshd écrit plusieurs lignes pour elle.
+    """
+    logins = []
+    attempts = {}  # ip -> {port: utilisateur}
+    for ts, msg in entries:
+        match = SSH_ACCEPTED.search(msg)
+        if match:
+            method, user, ip, port, key = match.groups()
+            logins.append(
+                {"ts": ts, "method": method, "user": user, "ip": ip, "port": port, "key": key or ""}
+            )
+            continue
+        for regex in SSH_FAILED:
+            match = regex.search(msg)
+            if match:
+                user, ip, port = match.groups()
+                if not is_ignored(ip, ignored):
+                    conns = attempts.setdefault(ip, {})
+                    if user or port not in conns:
+                        conns[port] = user
+                break
+    return logins, attempts
+
+
+def clean(text, limit=32):
+    """Nettoie un texte choisi par un attaquant (nom d'utilisateur) avant de l'afficher."""
+    text = re.sub(r"[`\r\n\t]", "", text or "")
+    return (text[:limit] + "…") if len(text) > limit else (text or "(vide)")
+
+
+def hhmm(ts_us):
+    return datetime.fromtimestamp(ts_us / 1_000_000).strftime("%H:%M")
+
+
+def login_embed(cfg, login):
+    ip_text, links = ip_field(login["ip"])
+    fields = [
+        {"name": "Utilisateur", "value": f"`{clean(login['user'])}`", "inline": True},
+        {"name": "IP", "value": ip_text, "inline": True},
+        {"name": "Méthode", "value": login["method"], "inline": True},
+    ]
+    if login["key"]:
+        fields.append({"name": "Clé", "value": f"`{clean(login['key'], 100)}`", "inline": False})
+    if links:
+        fields.append({"name": "Vérifier", "value": links, "inline": False})
+    return {
+        "title": "✅ Connexion SSH réussie",
+        "color": COLORS["login"],
+        "fields": fields,
+        "footer": footer(cfg),
+        "timestamp": datetime.fromtimestamp(login["ts"] / 1_000_000, timezone.utc).isoformat(),
+    }
+
+
+def attempts_embed(cfg, attempts, first_ts, last_ts, title):
+    per_ip = sorted(attempts.items(), key=lambda kv: len(kv[1]), reverse=True)
+    total = sum(len(conns) for _, conns in per_ip)
+    users = Counter(u for _, conns in per_ip for u in conns.values() if u)
+
+    lines = [
+        f"**{total}** tentative(s) échouée(s) depuis **{len(per_ip)}** IP"
+        f" · entre {hhmm(first_ts)} et {hhmm(last_ts)}"
+    ]
+    lines.append("")
+    for ip, conns in per_ip[:10]:
+        tried = Counter(u for u in conns.values() if u)
+        names = ", ".join(f"`{clean(u)}`" for u, _ in tried.most_common(3)) or "?"
+        lines.append(f"`{ip}` · {len(conns)}× · {names}")
+    if len(per_ip) > 10:
+        lines.append(f"… et {len(per_ip) - 10} autre(s) IP")
+
+    fields = []
+    if users:
+        fields.append(
+            {
+                "name": "Utilisateurs les plus essayés",
+                "value": ", ".join(f"`{clean(u)}` ({n})" for u, n in users.most_common(8))[:1024],
+                "inline": False,
+            }
+        )
+    return {
+        "title": title,
+        "description": "\n".join(lines)[:4096],
+        "color": COLORS["attempts"],
+        "fields": fields,
+        "footer": footer(cfg),
+        "timestamp": now_iso(),
+    }
+
+
+def cmd_ssh_watch(cfg):
+    if not (enabled(cfg["NOTIFY_LOGIN"]) or enabled(cfg["NOTIFY_ATTEMPTS"])):
+        return True
+    cursor_file = os.path.join(cfg["STATE_DIR"], "ssh.cursor")
+    try:
+        with open(cursor_file, encoding="utf-8") as f:
+            cursor = f.read().strip() or None
+    except FileNotFoundError:
+        cursor = None
+
+    try:
+        entries, last = read_ssh_journal(cursor)
+    except (RuntimeError, FileNotFoundError, subprocess.SubprocessError) as err:
+        die(f"lecture du journal impossible : {err}")
+
+    logins, attempts = parse_ssh(entries, ignore_list(cfg))
+    ok = True
+
+    if logins and enabled(cfg["NOTIFY_LOGIN"]):
+        for i in range(0, len(logins), 10):
+            ok &= send(cfg, [login_embed(cfg, l) for l in logins[i:i + 10]], mention=True)
+
+    if attempts and enabled(cfg["NOTIFY_ATTEMPTS"]):
+        stamps = [ts for ts, _ in entries]
+        ok &= send(
+            cfg,
+            attempts_embed(cfg, attempts, min(stamps), max(stamps), "🔐 Tentatives de connexion SSH"),
+        )
+
+    # On n'avance le curseur que si tout est parti, pour ne rien perdre.
+    if ok and last and last != cursor and not enabled(cfg["DRY_RUN"]):
+        os.makedirs(cfg["STATE_DIR"], mode=0o700, exist_ok=True)
+        with open(cursor_file, "w", encoding="utf-8") as f:
+            f.write(last)
+    return ok
+
+
+# --------------------------------------------------------------------------- #
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -355,6 +573,8 @@ def main(argv):
         ok = cmd_start_stop(cfg, action, args[0])
     elif action == "report":
         ok = cmd_report(cfg)
+    elif action == "ssh-watch":
+        ok = cmd_ssh_watch(cfg)
     elif action == "test":
         ok = cmd_test(cfg)
     else:
