@@ -1,0 +1,5 @@
+# Ne jamais publier une config contenant l'URL du webhook
+f2b-discord.conf
+*.local.conf
+.env
+__pycache__/

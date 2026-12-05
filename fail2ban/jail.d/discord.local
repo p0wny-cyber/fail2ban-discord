@@ -1,0 +1,10 @@
+# Ajoute la notification Discord à toutes les jails, en plus du ban normal.
+# Installé dans /etc/fail2ban/jail.d/discord.local
+#
+# %(action_)s = l'action de ban par défaut (pare-feu).
+# Une jail qui définit déjà sa propre "action" garde la sienne :
+# ajoute-y "discord" à la main si tu veux aussi être notifié.
+
+[DEFAULT]
+action = %(action_)s
+         discord

@@ -1,0 +1,8 @@
+[Unit]
+Description=Rapport fail2ban quotidien vers Discord
+After=network-online.target fail2ban.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/f2b-discord report

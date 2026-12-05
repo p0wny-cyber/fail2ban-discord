@@ -1,0 +1,24 @@
+# Configuration de f2b-discord
+# Copiée dans /etc/f2b-discord.conf (droits 600 : lisible uniquement par root).
+# Ne publie JAMAIS ce fichier une fois l'URL du webhook remplie.
+
+# URL du webhook Discord (Paramètres du salon > Intégrations > Webhooks)
+WEBHOOK_URL=
+
+# Nom affiché en bas des messages (par défaut : le nom de la machine)
+#SERVER_NAME=mon-vps
+
+# Nom du "bot" qui poste les messages
+BOT_NAME=Fail2ban
+
+# Mention ajoutée sur chaque ban. Exemples : <@ID_UTILISATEUR>  <@&ID_ROLE>  @here
+# Vide = pas de mention.
+MENTION=
+
+# Choix des notifications (1 = oui, 0 = non)
+NOTIFY_BAN=1
+NOTIFY_UNBAN=0
+NOTIFY_START_STOP=0
+
+# Fichier de log fail2ban (utilisé pour le rapport quotidien)
+LOG_FILE=/var/log/fail2ban.log

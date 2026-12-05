@@ -1,0 +1,10 @@
+[Unit]
+Description=Rapport fail2ban quotidien vers Discord (tous les jours à 9h, heure du serveur)
+
+[Timer]
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target
